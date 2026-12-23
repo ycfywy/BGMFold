@@ -1,0 +1,6 @@
+GenBio materials included in BGMFold
+
+This is licensed under the GenBio AI Community License Agreement, Copyright ©  GENBIO.AI, INC. All Rights Reserved
+
+See bgmfold/vendor/GENBIO_COMMUNITY_LICENSE.txt for the license and
+THIRD_PARTY.md for source and adaptation details.

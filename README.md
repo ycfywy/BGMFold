@@ -4,6 +4,8 @@
 
 BGMFold predicts RNA secondary structure from a single sequence. It combines nucleotide embeddings and attention maps from GB.RNA-1.6B to score candidate base pairs, then decodes the contact map into a set of pairs.
 
+**Powered by GenBio AI** · [Third-party notices](THIRD_PARTY.md)
+
 ## Model Availability
 
 Download trained BGMFold checkpoints from USTC Pan.

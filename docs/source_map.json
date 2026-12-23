@@ -1,0 +1,204 @@
+[
+  {
+    "source": "symfold/utils.py",
+    "destination": "bgmfold/utils.py",
+    "source_sha256": "18f18d8d275ff6be060d7594c9ac9d27b7091524d7a66815a75a1b47d3ea3130"
+  },
+  {
+    "source": "symfold/metrics.py",
+    "destination": "bgmfold/metrics.py",
+    "source_sha256": "a55bc5b8715476101614ae52a0984e72ffb6fbf19ea3b20a9c35879a427f9d3d"
+  },
+  {
+    "source": "symfold/visualize.py",
+    "destination": "bgmfold/visualize.py",
+    "source_sha256": "9edcce1ca811e7914147465be2bb09bc9cda5d1076c4207c8fea92d0434ab647"
+  },
+  {
+    "source": "symfold/batch_accumulation.py",
+    "destination": "bgmfold/batch_accumulation.py",
+    "source_sha256": "d37933f04860984bbab89f6a79b24ca1962a31e815c5f7c85da0afd5fcc44878"
+  },
+  {
+    "source": "symfold/continuation.py",
+    "destination": "bgmfold/continuation.py",
+    "source_sha256": "88a71500213a97d6edcc9f97063c7da12c51d66dd1bf573e204ab16987a5efdb"
+  },
+  {
+    "source": "symfold/lr_schedule.py",
+    "destination": "bgmfold/lr_schedule.py",
+    "source_sha256": "3d5d2bd2351a419beec2a34ca6a4f815d2d67c04d9f068048bf512ac259303e5"
+  },
+  {
+    "source": "symfold/evaluation_snapshot.py",
+    "destination": "bgmfold/evaluation_snapshot.py",
+    "source_sha256": "7c17dc375d789cb0a3ac53f1255ef45919bf97f6136f573a155aa517f36b29d7"
+  },
+  {
+    "source": "symfold/epoch_checkpoint.py",
+    "destination": "bgmfold/epoch_checkpoint.py",
+    "source_sha256": "f31c545b30874de4a33409fcac0d94b5adacec24a14f69666fa23c5eac9c97b7"
+  },
+  {
+    "source": "symfold/threshold_grid.py",
+    "destination": "bgmfold/threshold_grid.py",
+    "source_sha256": "facf655efa773654fc6b38c1d355ff3f9c0ceca13964193ccf0eeaf4145e2153"
+  },
+  {
+    "source": "symfold/attention_structure_metrics.py",
+    "destination": "bgmfold/attention_structure_metrics.py",
+    "source_sha256": "92aa7c166824806b7a06d4496a2123c918d33d273e562d8fd90f4a07d232a7d9"
+  },
+  {
+    "source": "symfold/attention_batching.py",
+    "destination": "bgmfold/attention_batching.py",
+    "source_sha256": "21919822310ce82128f8be1fcbd8f75ae0e50c5287dddb2c01ae6efa12f259bd"
+  },
+  {
+    "source": "symfold/data/covariation.py",
+    "destination": "bgmfold/data/covariation.py",
+    "source_sha256": "1a1bc6e7de25824d907f1ccec0d92f6ed99372868028ed0c665d711ea610c11a"
+  },
+  {
+    "source": "symfold/data/datasets.py",
+    "destination": "bgmfold/data/datasets.py",
+    "source_sha256": "00438021cae3eef55f4f4f1cbfc7e0056c78a7cccf26e94a65b2bc6e95964fa2"
+  },
+  {
+    "source": "symfold/data/__init__.py",
+    "destination": "bgmfold/data/__init__.py",
+    "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "source": "symfold/data/length_bucket_sampler.py",
+    "destination": "bgmfold/data/length_bucket_sampler.py",
+    "source_sha256": "753a8a26854926823e7fc0ee0a9c325078aef3208be5f180c2a64e6025b6e378"
+  },
+  {
+    "source": "symfold/data/dotbracket.py",
+    "destination": "bgmfold/data/dotbracket.py",
+    "source_sha256": "ddc59ee04cb2a3e09025e7e26240b3174c87116d53becd1fe90de799c5430629"
+  },
+  {
+    "source": "symfold/vendor/__init__.py",
+    "destination": "bgmfold/vendor/__init__.py",
+    "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "source": "symfold/vendor/rnabert/__init__.py",
+    "destination": "bgmfold/vendor/rnabert/__init__.py",
+    "source_sha256": "a522e326a9184d4dafdb4f59e6d365e4d26cc230cab25fc6ae94272e975b045c"
+  },
+  {
+    "source": "symfold/vendor/rnabert/modeling_rnabert.py",
+    "destination": "bgmfold/vendor/rnabert/modeling_rnabert.py",
+    "source_sha256": "088df6678ab8b0624546184557e6000b393dca43790b764ed7bd620179d5a8c3"
+  },
+  {
+    "source": "symfold/vendor/rnabert/tokenization_rnabert.py",
+    "destination": "bgmfold/vendor/rnabert/tokenization_rnabert.py",
+    "source_sha256": "b9825fe7c05902fa399cced183f6e732570efe5caafdf7c85a39b7b06887e882"
+  },
+  {
+    "source": "symfold/vendor/rnabert/vocab.txt",
+    "destination": "bgmfold/vendor/rnabert/vocab.txt",
+    "source_sha256": "5e192abb4929f0abd0058fa88a9cf3de8bae4186b8c19e92ff47583115ae6c0c"
+  },
+  {
+    "source": "symfold/vendor/rnabert/configuration_rnabert.py",
+    "destination": "bgmfold/vendor/rnabert/configuration_rnabert.py",
+    "source_sha256": "2339b8e73ebcd98efa1b05c5b3091e2667079b3824be6838b31258a0cb92dc75"
+  },
+  {
+    "source": "symfold/models/__init__.py",
+    "destination": "bgmfold/models/__init__.py",
+    "source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "source": "symfold/models/rnafm_encoder.py",
+    "destination": "bgmfold/models/rnafm_encoder.py",
+    "source_sha256": "598420265a16d797e8b047c7182fea3fc561f24126b17ec225e348f447197fdd"
+  },
+  {
+    "source": "symfold/models/discriminative_contact_map_model.py",
+    "destination": "bgmfold/models/discriminative_contact_map_model.py",
+    "source_sha256": "29aef2ec0b55d44e9ec2afbf70a50945b8ad38acf7876f251ed128b4c13c6614"
+  },
+  {
+    "source": "symfold/train_supervised_pair.py",
+    "destination": "bgmfold/training/engine.py + bgmfold/losses.py",
+    "note": "Loss functions moved verbatim, namespace changed; multi-config staged launcher removed."
+  },
+  {
+    "source": "scripts/analyze_gbrna_structure_layers.py",
+    "destination": "bgmfold/attention/analyze.py",
+    "source_sha256": "ec6a8b43258331134a08bfb1e2a2bcdd4b5b27ef67a350d3c7faee90f8c29a73"
+  },
+  {
+    "source": "scripts/evaluate_pairedness_decoders.py + scripts/evaluate_paper2_gbrna_multitask.py",
+    "destination": "bgmfold/evaluation/",
+    "note": "Independent single-model evaluator; retain unified exact greedy/Val threshold protocol and PK cohort definition; count directed GT cells explicitly, including asymmetric/diagonal GT."
+  },
+  {
+    "source": "scripts/run_gbrna_guarded_40.py",
+    "destination": "configs/train_rnastralign_multitask.yaml",
+    "note": "Single-GPU guarded 40-epoch RNAStrAlign recipe.",
+    "source_sha256": "32de4a0ae5f6b430e8ea3e0a6ddca8cce40468d82c32637bbe4ccff8ea45e89e"
+  },
+  {
+    "source": "scripts/run_gbrna_guarded_40.py",
+    "destination": "configs/train_bprna_cptm.yaml",
+    "note": "One-GPU-per-group guarded TR0/TR1 recipe and role-specific launcher.",
+    "source_sha256": "32de4a0ae5f6b430e8ea3e0a6ddca8cce40468d82c32637bbe4ccff8ea45e89e"
+  },
+  {
+    "source": "symfold/train_supervised_pair.py",
+    "destination": "bgmfold/training/engine.py",
+    "source_sha256": "8b4e250f338368a785cd48a6a3d2c26560e59713ca20c2c7bb0419f3523e865c"
+  },
+  {
+    "source": "scripts/summarize_attention_four_models.py",
+    "destination": "bgmfold/attention/compare.py",
+    "source_sha256": "1b114b3867327eff425d7d828c4808467b9e8f0e457f3bf0cbe709b65a7461ed"
+  },
+  {
+    "source": "scripts/train_gbrna_attention_layers.py",
+    "destination": "bgmfold/attention/train.py",
+    "source_sha256": "3142f35bc1e87e1022a3e0c3ec5a484d91f6656bd9aaa546ade1fcb2bcaf4817"
+  },
+  {
+    "source": "scripts/run_gbrna_guarded_40.py",
+    "destination": "bgmfold/training/run.py",
+    "source_sha256": "32de4a0ae5f6b430e8ea3e0a6ddca8cce40468d82c32637bbe4ccff8ea45e89e"
+  },
+  {
+    "source": "scripts/evaluate_gbrna_rnastralign_checkpoint.py",
+    "destination": "bgmfold/evaluation/rnastralign.py",
+    "source_sha256": "6adf1b2af4b2feab1830f9fac39245fcc0264f07795dec15a56da9356b4436d7"
+  },
+  {
+    "source": "scripts/evaluate_bprna_c_paper_errors.py",
+    "destination": "bgmfold/evaluation/cpt.py",
+    "source_sha256": "b3fb7ae941bb485507d802789267f767c6fb5585812f07fb3faa32c0acf79f2d"
+  },
+  {
+    "source": "symfold/ablation_telemetry.py",
+    "destination": "bgmfold/ablation_telemetry.py",
+    "source_sha256": "c9de930657f7fcee921f22486f9c336049ef01cb690ed33d995d9db7042354d0"
+  },
+  {
+    "source": "symfold/gpu_telemetry.py",
+    "destination": "bgmfold/gpu_telemetry.py",
+    "source_sha256": "53868e5a5252298c20c07bf9a39c5d17d3363e3b2be8544cb28dd411141f1be0"
+  },
+  {
+    "source": "symfold/random_batching.py",
+    "destination": "bgmfold/random_batching.py",
+    "source_sha256": "8eebf6882003e303b245bd91d3d519fa50048fee74c5853f13b36e5ae0a66a57"
+  },
+  {
+    "source": "symfold/attention_layer_selection.py",
+    "destination": "bgmfold/attention_layer_selection.py",
+    "source_sha256": "2ec0d29741ac999258284dbc802537b65fc0dd4c23a60945274bbaadcbe5bf45"
+  }
+]
