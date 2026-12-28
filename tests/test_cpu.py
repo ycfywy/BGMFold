@@ -206,43 +206,31 @@ class CPUChecks(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid visible GPU"):
                 plan(args)
 
-    def test_fusion_ab_controls(self):
+    def test_bprna_packed_groups(self):
         args = SimpleNamespace(
-            experiment="fusion_ab", config=ROOT / "configs/train_bprna_cptm.yaml",
-            groups=None, encoder_path=Path("/encoder"), output=Path("/out"),
+            experiment="bprna", config=ROOT / "configs/train_bprna_cptm.yaml",
+            groups=["contact_only", "contact_pairedness", "contact_pairtype"],
+            encoder_path=Path("/encoder"), output=Path("/out"),
             data_root=ROOT / "data", resume=False, summary_root=Path("/summary"),
             checkpoint_root=Path("/checkpoints"),
         )
-        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0,1,2,3,4,5,6,7"):
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES="2,4,7"):
             jobs = plan(args)
-        self.assertEqual([j["gpus"] for j in jobs], [[str(i)] for i in range(8)])
-        expected = ["1d_only", "2d_only", "simple_fusion", "cross_gated"]
-        for i, job in enumerate(jobs):
+        self.assertEqual([j["gpus"] for j in jobs], [["2"], ["4"], ["7"]])
+        self.assertEqual([j["role"] for j in jobs], args.groups)
+        for job in jobs:
             cfg = job["settings"]
-            self.assertEqual(cfg["model"]["fusion_mode"], expected[i % 4])
-            self.assertTrue(all(cfg["model"]["multitask"][k]["enabled"]
-                                for k in ("pairedness", "pair_type")))
-            self.assertEqual(cfg["logging"]["tensorboard_dir"], f"/summary/{job['role']}/tensorboard")
-            self.assertEqual(cfg["train"]["num_epochs"], 100)
-            self.assertEqual(cfg["train"]["encoder_freeze_epochs"], 3 if i < 4 else 10)
-            self.assertEqual(cfg["optim"]["rna_encoder_lr"], 1e-5 if i < 4 else 5e-6)
-            self.assertTrue(cfg["eval"]["greedy_logit_ranking"])
-            self.assertTrue(cfg["eval"]["threshold_tie_prefer_higher"])
+            self.assertEqual(cfg["model"]["fusion_mode"], "cross_gated")
+            self.assertEqual(cfg["train"]["encoder_freeze_epochs"], 3)
+            self.assertEqual(cfg["optim"]["rna_encoder_lr"], 1e-5)
+            self.assertEqual(cfg["data"]["batch_size"], 8)
+            self.assertEqual(cfg["data"]["eval_batch_size"], 4)
+            self.assertTrue(cfg["train"]["pack_valid_pairs"])
+            self.assertTrue(cfg["eval"]["save_periodic_results"])
             self.assertFalse(cfg["eval"]["periodic_test_threshold_scan"])
-        for a, b in zip(jobs[:4], jobs[4:]):
-            def shared(job):
-                c = copy.deepcopy(job["settings"])
-                for section, key in [("logging", "tensorboard_dir"), ("experiment", "name"),
-                                     ("train", "encoder_freeze_epochs"), ("optim", "rna_encoder_lr")]:
-                    c[section].pop(key)
-                return c
-            self.assertEqual(shared(a), shared(b))
-        args.skip_a_full = True
-        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES="0,1,2,3,4,5,7"):
-            subset = plan(args)
-        expected = [job for job in jobs if job["role"] != "A_full"]
-        self.assertEqual([j["settings"] for j in subset], [j["settings"] for j in expected])
-        self.assertEqual([j["gpus"] for j in subset], [[k] for k in "0123457"])
+        args.experiment = "fusion_ab"
+        with self.assertRaisesRegex(ValueError, "Unknown experiment"):
+            plan(args)
 
     def test_supervised_logit_protocol(self):
         for recipe in ("train_bprna_cptm", "train_rnastralign_multitask"):
@@ -278,7 +266,7 @@ class CPUChecks(unittest.TestCase):
             self.assertEqual(c["loss"]["pos_weight"], 200)
             self.assertEqual(c["loss"]["focal_gamma"], 1)
             self.assertEqual(c["train"]["num_epochs"], 100)
-            self.assertEqual(c["train"]["weights_snapshot_every_n_epochs"], 30)
+            self.assertEqual(c["train"]["weights_snapshot_every_n_epochs"], 0)
             self.assertTrue(c["logging"]["compact_tensorboard"])
             self.assertNotIn("max_length", c["data"])
         r = yaml.safe_load(
@@ -290,7 +278,10 @@ class CPUChecks(unittest.TestCase):
         tr1 = configure(
             cfg, "bprna_new_tr1", Path("/encoder"), Path("/out"), ROOT / "data"
         )
-        self.assertEqual(tr1["train"]["num_epochs"], 60)
+        self.assertEqual(tr1["train"]["num_epochs"], 40)
+        self.assertEqual(tr1["train"]["checkpoint_every_n_epochs"], 40)
+        self.assertTrue(tr1["train"]["pack_valid_pairs"])
+        self.assertEqual(tr1["data"]["batch_size"], 8)
         self.assertTrue(
             tr1["data"]["train_datasets"][0]["path"].endswith(
                 "bprna-tr1-depfold/train.parquet"
@@ -521,9 +512,14 @@ class CPUChecks(unittest.TestCase):
             self.assertEqual(
                 [item["gpus"] for item in plans], [[str(i)] for i in range(8)]
             )
+            self.assertEqual([item["role"] for item in plans], [
+                "1d_only", "2d_only", "concat_mlp", "full", "concat_mlp_no_conv",
+                "attn_to_seq", "seq_to_attn", "bprna_new_tr1",
+            ])
+            self.assertEqual([item["end_epoch"] for item in plans], [100] * 7 + [40])
             cfg = yaml.safe_load(
                 (
-                    Path(temporary) / "planned/contact_only/configs/training.yaml"
+                    Path(temporary) / "planned/full/configs/training.yaml"
                 ).read_text()
             )
             self.assertTrue(str(clone) in cfg["data"]["train_datasets"][0]["path"])

@@ -20,8 +20,11 @@ from bgmfold.io import archive_run_records, write_csv, write_json
 from bgmfold.threshold_grid import default_threshold_candidates
 
 ROOT = Path(__file__).resolve().parents[2]
-FUSION_RECIPES = {"A": (3, 1e-5), "B": (10, 5e-6)}
 FUSION_VARIANTS = ("1d_only", "2d_only", "concat_mlp", "full")
+CONCAT_NO_CONV = "concat_mlp_no_conv"
+P2_TR1_EPOCHS = 40
+ONE_WAY = ("attn_to_seq", "seq_to_attn")
+P2_ROLES = (*FUSION_VARIANTS, CONCAT_NO_CONV, *ONE_WAY, "bprna_new_tr1")
 ROLES = {
     "full": ("cross_gated", True, True),
     "contact_only": ("cross_gated", False, False),
@@ -52,8 +55,14 @@ def configure(
         rna_encoder_path=str(Path(encoder).expanduser().resolve()),
         rna_encoder_initialize_from_config_only=False,
     )
-    fusion, pairedness, pair_type = ROLES.get(role, ROLES["full"])
+    base_role = "concat_mlp" if role == CONCAT_NO_CONV else role
+    fusion, pairedness, pair_type = ROLES.get(base_role, ROLES["full"])
     cfg["model"]["fusion_mode"] = fusion
+    if role in ONE_WAY:
+        cfg["model"]["gate_direction"] = role
+    if role == CONCAT_NO_CONV:
+        # Keep the 1x1 attention projection. Skip the entire post-fusion residual block.
+        cfg["model"]["use_local_smoothing"] = False
     tasks = cfg["model"]["multitask"]
     tasks["enabled"] = pairedness or pair_type
     tasks["pairedness"]["enabled"] = pairedness
@@ -62,7 +71,7 @@ def configure(
         if not tasks[head]["enabled"]:
             cfg["loss"]["multitask"][head + "_weight"] = 0.0
     if role == "bprna_new_tr1":
-        cfg["train"]["num_epochs"] = cfg["train"]["checkpoint_every_n_epochs"] = 60
+        cfg["train"]["num_epochs"] = cfg["train"]["checkpoint_every_n_epochs"] = P2_TR1_EPOCHS
         cfg["data"]["train_datasets"] = [
             {
                 "name": "depfold-bprna-tr1",
@@ -105,20 +114,19 @@ def configure(
 def plan(args):
     cfg = yaml.safe_load(args.config.read_text())
     archiveii = args.experiment == "archiveii"
-    roles = (
-        ("rnastralign",)
-        if args.experiment == "rnastralign"
-        else (args.groups or tuple(ROLES))
-    )
-    if archiveii:
+    if args.experiment == "bprna":
+        roles = args.groups or P2_ROLES
+    elif args.experiment == "rnastralign":
+        roles = ("rnastralign",)
+    elif archiveii:
         from bgmfold.data.archiveii import FOLD_TEST_COUNTS
 
-        roles = tuple(FOLD_TEST_COUNTS)
-    fusion_ab = args.experiment == "fusion_ab"
-    if fusion_ab:
-        roles = [f"{arm}_{variant}" for arm in FUSION_RECIPES for variant in FUSION_VARIANTS]
-        if getattr(args, "skip_a_full", False):
-            roles.remove("A_full")
+        family = getattr(args, "family", None)
+        if family is not None and family not in FOLD_TEST_COUNTS:
+            raise ValueError(f"Unknown ArchiveII family {family!r}. Choose from {', '.join(FOLD_TEST_COUNTS)}")
+        roles = (family,) if family is not None else tuple(FOLD_TEST_COUNTS)
+    else:
+        raise ValueError(f"Unknown experiment: {args.experiment}")
     visible = [
         s.strip()
         for s in os.environ.get(
@@ -134,28 +142,25 @@ def plan(args):
     jobs = []
     for i, role in enumerate(roles):
         directory = args.output / role
-        arm, variant = role.split("_", 1) if fusion_ab else (None, role)
         resolved = configure(
             cfg,
-            variant,
+            role,
             args.encoder_path,
             directory,
             args.data_root,
             args.resume and (
                 not archiveii or (directory / "checkpoints/last.pt").is_file()
             ),
-            None if fusion_ab else args.summary_root,
+            args.summary_root,
             args.checkpoint_root,
         )
-        if fusion_ab:
-            freeze, encoder_lr = FUSION_RECIPES[arm]
-            resolved["experiment"]["name"] = "bgmfold_" + role
-            resolved["logging"]["tensorboard_dir"] = str(
-                (args.summary_root or args.output) / role / "tensorboard"
-            )
-            resolved["train"]["encoder_freeze_epochs"] = freeze
-            resolved["optim"]["rna_encoder_lr"] = encoder_lr
-            resolved["eval"].update(periodic_test_threshold_scan=False, save_best_per_rna=True)
+        if args.experiment == "bprna":
+            cards = os.getenv("BGMFOLD_PACKED_GPU_INFO")
+            if cards:
+                card = json.loads(cards)[visible[i]]
+                resolved["logging"]["profile_uuid"] = card["uuid"]
+                if card["source"] == "nvidia-smi":
+                    resolved["logging"]["smi_uuid"] = card["uuid"]
         if archiveii:
             resolved["train"].update(
                 encoder_freeze_epochs=3, num_epochs=10, checkpoint_every_n_epochs=10,
@@ -218,6 +223,7 @@ def run(args):
         if path is not None:
             setattr(args, key, path.expanduser().resolve())
     jobs = plan(args)
+    bprna = args.experiment == "bprna"
     archiveii = args.experiment == "archiveii"
     free_gpus = Queue()
     if archiveii:
@@ -269,7 +275,8 @@ def run(args):
         for job in jobs:
             print(
                 json.dumps(
-                    dict(role=job["role"], gpus=job["gpus"], command=job["command"]),
+                    dict(role=job["role"], gpus=job["gpus"], command=job["command"],
+                         end_epoch=job["settings"]["train"]["num_epochs"]),
                     ensure_ascii=False,
                 )
             )
@@ -314,7 +321,7 @@ def run(args):
     def train_on_gpu(job, gpu):
         env = dict(
             os.environ,
-            CUDA_VISIBLE_DEVICES=gpu,
+            CUDA_VISIBLE_DEVICES=job["settings"]["logging"].get("profile_uuid", gpu),
             PYTHONUNBUFFERED="1",
             BGMFOLD_RNABERT_INIT_GUARD="1",
         )
@@ -339,7 +346,7 @@ def run(args):
             with lock:
                 if stop.is_set():
                     return 130
-                if archiveii or args.experiment == "fusion_ab":
+                if archiveii or bprna:
                     manifest["models"][job["role"]].update(status="running", gpu=gpu)
                     write_json(args.output / "training_status.json", manifest)
                 proc = subprocess.Popen(
@@ -368,8 +375,8 @@ def run(args):
                 free_gpus.put(gpu)
         folder = job["directory"] / "logs"
         if result == 0:
-            if args.experiment == "fusion_ab" and not (folder / "best_ts0.json").is_file():
-                raise FileNotFoundError(folder / "best_ts0.json")
+            if bprna and not (folder / "best_test.json").is_file():
+                raise FileNotFoundError(folder / "best_test.json")
             if args.experiment == "archiveii" and not (folder / "archiveii_result.json").is_file():
                 raise FileNotFoundError(folder / "archiveii_result.json")
             weights = (
@@ -380,6 +387,15 @@ def run(args):
             for name in ("best.pt", "last.pt", "training_state.json"):
                 if not (weights / name).is_file():
                     raise FileNotFoundError(weights / name)
+            if bprna:
+                local = job["directory"] / "checkpoints"
+                for name in ("best.pt", "last.pt", "training_state.json"):
+                    if (weights / name).stat().st_size != (local / name).stat().st_size:
+                        raise IOError(f"Incomplete checkpoint transfer: {weights / name}")
+                recipe = job["settings"]["train"]
+                expected = recipe["num_epochs"]
+                if json.loads((weights / "training_state.json").read_text())["checkpoint_epoch"] + 1 != expected:
+                    raise ValueError(f"{weights}: expected completed epoch {expected}")
         if args.archive_root and result == 0:
             directory = job["directory"]
             summary = Path(job["settings"]["logging"]["tensorboard_dir"])
@@ -422,7 +438,8 @@ def run(args):
         from bgmfold.evaluation.archiveii import METRIC_FIELDS
 
         rows = []
-        for family, expected_count in FOLD_TEST_COUNTS.items():
+        for family in manifest["models"]:
+            expected_count = FOLD_TEST_COUNTS[family]
             result_file = args.output / family / "logs/archiveii_result.json"
             if not result_file.is_file():
                 continue
@@ -452,23 +469,31 @@ def run(args):
     write_json(args.output / "training_status.json", manifest)
     if args.archive_root:
         write_json(args.archive_root / "training_status.json", manifest)
-        if args.experiment == "fusion_ab":
+        if bprna:
+            prefix = "bprna_p2"
             rows = []
+            history = []
             files = {"training_status.json": args.output / "training_status.json"}
             for role, state in manifest["models"].items():
                 if state["status"] != "completed":
                     continue
-                best = json.loads((args.output / role / "logs/best_ts0.json").read_text())
+                best = json.loads((args.output / role / "logs" / "best_test.json").read_text())
                 rows.append(dict(
                     run=role, epoch=best["best_epoch"], vl0_f1=best["vl0_f1"],
                     n=len(best["per_rna"]),
                     **{k: best["metrics"][k] for k in ("precision", "recall", "f1")},
                 ))
+                rows[-1]["dataset"] = best["dataset"]
+                records = json.loads((args.output / role / "logs/evaluations.json").read_text())
+                history.extend(dict(run=role, **entry) for entry in records)
                 files[role + ".zip"] = args.archive_root / (role + ".zip")
             if rows:
-                files["fusion_ab.csv"] = args.archive_root / "fusion_ab.csv"
-                write_csv(files["fusion_ab.csv"], rows)
-            archive_run_records(args.archive_root / "fusion_ab_results.zip", files)
+                files[f"{prefix}.csv"] = args.archive_root / f"{prefix}.csv"
+                write_csv(files[f"{prefix}.csv"], rows)
+            if history:
+                files["evaluations.csv"] = args.archive_root / "evaluations.csv"
+                write_csv(files["evaluations.csv"], history)
+            archive_run_records(args.archive_root / f"{prefix}_results.zip", files)
         if args.experiment == "archiveii":
             archive_run_records(
                 args.archive_root / "archiveii_all_results.zip",
@@ -483,11 +508,10 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--experiment", choices=("rnastralign", "bprna", "archiveii", "fusion_ab"), required=True)
-    parser.add_argument("--skip-a-full", action="store_true",
-                        help="Omit only A_full from the bpRNA fusion A/B suite")
+    parser.add_argument("--experiment", choices=("rnastralign", "bprna", "archiveii"), required=True)
     # Older launch commands may still pass this flag. ArchiveII always runs 10 epochs.
     parser.add_argument("--archiveii-10e", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--family", help="Train only this ArchiveII held-out family, e.g. 5s")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--encoder-path", type=Path, required=True)
     parser.add_argument("--data-root", type=Path, default=ROOT / "data")
@@ -495,7 +519,7 @@ def main():
     parser.add_argument(
         "--groups",
         nargs="+",
-        choices=tuple(ROLES),
+        choices=(*ROLES, CONCAT_NO_CONV, *ONE_WAY),
         help="Run selected bpRNA groups, one GPU per group",
     )
     parser.add_argument(
@@ -507,6 +531,8 @@ def main():
     parser.add_argument(
         "--archive-root", type=Path, help="Optional destination for per-run result ZIPs"
     )
+    # Compatibility with the P2 wrapper. All bpRNA jobs use this recipe.
+    parser.add_argument("--p2", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument(
         "--dry-run",
@@ -514,10 +540,14 @@ def main():
         help="Write resolved configs and commands without importing torch or loading weights",
     )
     args = parser.parse_args()
+    if args.p2 and args.experiment != "bprna":
+        parser.error("--p2 requires --experiment bprna")
+    if args.experiment == "bprna" and (args.resume or args.config):
+        parser.error("bpRNA uses the fixed packed recipe with complete 100- and 40-epoch runs")
+    if args.family is not None and args.experiment != "archiveii":
+        parser.error("--family requires --experiment archiveii")
     if args.archiveii_10e and args.experiment != "archiveii":
         parser.error("--archiveii-10e requires --experiment archiveii")
-    if args.skip_a_full and args.experiment != "fusion_ab":
-        parser.error("--skip-a-full requires --experiment fusion_ab")
     if args.groups and (
         args.experiment != "bprna" or len(set(args.groups)) != len(args.groups)
     ):

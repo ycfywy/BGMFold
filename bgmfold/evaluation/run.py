@@ -77,7 +77,7 @@ def infer(
     import torch
 
     from bgmfold.data.datasets import RNADataset, collate_fn
-    from bgmfold.models.discriminative_contact_map_model import (
+    from bgmfold.models.fusion_ablation import (
         build_discriminative_contact_map_model,
     )
     from bgmfold.utils import _checkpoint_model_state

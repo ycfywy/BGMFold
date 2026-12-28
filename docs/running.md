@@ -2,9 +2,9 @@
 
 [中文总览](../README.zh-CN.md) · [English overview](../README.md) · [训练方案](training.md) · [评分协议](evaluation.md) · [数据](../data/README.md)
 
-以下是独立的 Bash 示例。先在同一个终端完成环境检查，再选择一个实验。示例沿用 Primus 的本地工作目录和持久化挂载。其他环境可通过 bpRNA、RNAStrAlign 和逐层预测入口的路径参数指定输出位置。ArchiveII 和融合 A/B 的封装脚本直接使用 `/primus_oss`。
+以下是独立的 Bash 示例。先在同一个终端完成环境检查，再选择一个实验。示例沿用 Primus 的本地工作目录和持久化挂载。其他环境可通过 bpRNA、RNAStrAlign 和逐层预测入口的路径参数指定输出位置。ArchiveII、P2 和 CPT 的封装脚本直接使用 `/primus_oss`。
 
-Run the setup check from the BGMFold root, then choose one command block. These examples use Primus mounts and a fresh directory per run. Keep the printed working directory for progress checks. For seven-GPU fusion, GPU 6 stays free. The ArchiveII example expects eight idle GPUs and can also run serially with `CUDA_VISIBLE_DEVICES=6`.
+Run the setup check from the BGMFold root, then choose one command block. These examples use Primus mounts and a fresh directory per run. Keep the printed working directory for progress checks. The ArchiveII example expects eight idle GPUs and can also run serially with `CUDA_VISIBLE_DEVICES=6`.
 
 ## Setup
 
@@ -21,37 +21,38 @@ nvidia-smi
 
 ## bpRNA
 
-默认训练七个 TR0 模型和一个 TR1 模型。单独跑完整模型时，将可见卡改为 `0`，在脚本名后加 `--groups full`。仅跑 CPT 时用三张卡和 `--groups contact_only contact_pairedness contact_pairtype`。
+P2 使用 GPU 0–7，同时训练七个 TR0 模型和一个 TR1 模型。CPT 用三张卡另训 C、P、T，复用 P2 的 Full。两组使用 GB.RNA-1.6B，训练 batch 8，Packed，评测 batch 4，TR0 训练 100 轮，TR1 训练 40 轮。两个脚本均自动后台运行，使用空闲 GPU，分开启动。
 
 ```bash
-run="bgmfold_bprna_$(date +%Y%m%d_%H%M%S)"
+bash scripts/train_bprna_p2.sh
+```
+
+```bash
+CPT_GPUS=0,1,2 bash scripts/train_bprna_packed.sh cpt
+```
+
+检查进度及验证最优轮对应的测试结果。将 `suite` 设为 `p2` 或 `cpt`。
+
+```bash
+suite=p2
+bash scripts/train_bprna_packed.sh "$suite" --status
+bash scripts/train_bprna_packed.sh "$suite" --results
+dir=$(cat "/tmp/bgmfold_$suite/latest")
+bp_train="$dir/training"
+```
+
+只跑一个模型时，使用同一套配置和 `--groups` 指定组名。下面的示例单独训练 bpRNA-new。将组名改为 `full` 可单独训练 M。
+
+```bash
+run="bgmfold_tr1_$(date +%Y%m%d_%H%M%S)"
 dir="/tmp/bgmfold_bprna/$run"
 mkdir -p "$dir"
-nohup env CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
-  bash scripts/train_bprna_cptm.sh --encoder-path "$ENCODER_PATH" \
+nohup env CUDA_VISIBLE_DEVICES=0 HF_HUB_OFFLINE=1 BGMFOLD_VERIFY_GBRNA_WEIGHTS=1 \
+  bash scripts/train_bprna_cptm.sh --groups bprna_new_tr1 --encoder-path "$ENCODER_PATH" \
   --output "$dir/training" --summary-root "/primus_oss/summary/$run" \
   --checkpoint-root "/primus_oss/save_checkpoint/$run" \
   --archive-root "/primus_oss/output/$run" \
   > "$dir/launcher.log" 2>&1 < /dev/null &
-echo "$!" > "$dir/launcher.pid"
-bp_train="$dir/training"
-echo "$dir PID=$!"
-```
-
-## Fusion
-
-七卡复测跳过 A_full，保留完整 B 组。GPU 0、1、2 分别运行 A 组 1D、2D、拼接，3、4、5、7 分别运行 B 组 1D、2D、拼接、门控。脚本会等待所选卡全部空闲。完整复测时改为 `0,1,2,3,4,5,6,7` 并去掉 `--skip-a-full`。
-
-```bash
-run="bgmfold_fusion_ab7_$(date +%Y%m%d_%H%M%S)"
-root=/tmp/bgmfold_fusion_ab
-dir="$root/$run"
-mkdir -p "$dir"
-echo "$run" > "$root/latest"
-nohup env CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,7 RUN_NAME="$run" \
-  ENCODER_PATH="$ENCODER_PATH" bash scripts/train_bprna_fusion_ab.sh --skip-a-full \
-  > "$dir/launcher.log" 2>&1 < /dev/null &
-echo "$!" > "$dir/launcher.pid"
 echo "$dir PID=$!"
 ```
 
@@ -84,7 +85,7 @@ root=/tmp/bgmfold_archiveii
 dir="$root/$run"
 mkdir -p "$dir"
 echo "$run" > "$root/latest_10e"
-nohup env -u STOP_FUSION_RUN CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+nohup env CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
   RUN_NAME="$run" ENCODER_PATH="$ENCODER_PATH" bash scripts/train_archiveii.sh \
   > "$dir/launcher.log" 2>&1 < /dev/null &
 echo "$!" > "$dir/launcher.pid"
@@ -93,15 +94,12 @@ echo "$dir PID=$!"
 
 ## Progress
 
-上述四种训练使用同一套查看命令。重新连接后选取目标目录。普通 bpRNA 和 RNAStrAlign 使用启动时打印的 `dir`。
+P2 和 CPT 在 [bpRNA](#bprna) 中设置 `dir`。RNAStrAlign 和单模型使用启动时打印的路径。以下两行仅用于定位 ArchiveII。
 
 ```bash
 # ArchiveII
 root=/tmp/bgmfold_archiveii
 dir="$root/$(cat "$root/latest_10e")"
-# Fusion A/B 改用下面两行
-# root=/tmp/bgmfold_fusion_ab
-# dir="$root/$(cat "$root/latest")"
 ```
 
 ```bash
@@ -124,21 +122,23 @@ fi
 if [ -f "$dir/launcher.exit" ]; then cat "$dir/launcher.exit"; fi
 ```
 
-`launcher.exit` 由 ArchiveII 和融合 A/B 脚本写入，0 表示成功退出。脚本启动检查失败时可能还没有 `training_status.json`。检查总日志中的 `ERROR`、`Traceback` 和末尾状态。日志中的 SM 采样警告仅说明该硬件计数器不可用。
+ArchiveII 写入 `launcher.exit`，P2 和 CPT 写入 `exit_code`，0 表示成功。启动检查失败时，检查总日志中的 `ERROR` 和 `Traceback`。P2 的权重及归档目录在运行名后增加 `tr0_100_tr1_40/`，CPT 增加 `tr0_100/`，TensorBoard 目录均直接使用运行名。
 
 | 结果 | 上述命令对应的位置 |
 |---|---|
 | 计划配置、实际配置 | `$dir/training/<role>/configs/training.yaml`、`$dir/training/<role>/resolved_config.yaml` |
-| 训练曲线、最佳模型复测 | `/primus_oss/summary/<run>/<role>/tensorboard/` 下的事件文件与 `final_best_model.json` |
+| 训练曲线 | `/primus_oss/summary/<run>/<role>/tensorboard/` 下的事件文件 |
 | 权重 | `$dir/training/<role>/checkpoints/`，发布到 `/primus_oss/save_checkpoint/<run>/<role>/` |
 | 训练归档 | `/primus_oss/output/<run>/<role>.zip`，包含日志、配置和 TensorBoard，权重单独存储 |
-| 融合复测 | 同一输出目录下的 `fusion_ab.csv`、`fusion_ab_results.zip` |
+| P2 和 CPT | 阶段目录下的 `bprna_p2.csv`、`evaluations.csv`、`bprna_p2_results.zip`，各组本地 `logs/best_test.json` |
 | 九折评测 | 同一输出目录下的 `archiveii_summary.csv`、`archiveii_all_results.zip` |
 
 从同一 `dir` 打开 TensorBoard，端口已占用时更换端口号。
 
 ```bash
-nohup tensorboard --logdir "/primus_oss/summary/$(basename "$dir")" \
+run=$(basename "$dir")
+case "$run" in tr0_100.*|tr0_100_tr1_40.*) run=$(basename "$(dirname "$dir")") ;; esac
+nohup tensorboard --logdir "/primus_oss/summary/$run" \
   --host 127.0.0.1 --port 6006 > "$dir/tensorboard.log" 2>&1 < /dev/null &
 echo "TensorBoard PID=$!"
 ```

@@ -15,6 +15,7 @@ class EpochGpuTelemetry:
         self.values = {}
         self.disabled = False
         self.sm_disabled = False
+        self.gpm_fields = {"sm_active_pct": 2}
 
     def _warn_once(self, source, error):
         if source not in self.warned:
@@ -54,8 +55,9 @@ class EpochGpuTelemetry:
                         samples.append(nvml.nvmlGpmSampleAlloc())
                     gpm = nvml.c_nvmlGpmMetricsGet_t()
                     gpm.version = nvml.NVML_GPM_METRICS_GET_VERSION
-                    gpm.numMetrics = 1
-                    gpm.metrics[0].metricId = nvml.NVML_GPM_METRIC_SM_UTIL
+                    gpm.numMetrics = len(self.gpm_fields)
+                    for i, metric_id in enumerate(self.gpm_fields.values()):
+                        gpm.metrics[i].metricId = metric_id
                     gpm.sample1, gpm.sample2 = samples
                     nvml.nvmlGpmSampleGet(handle, gpm.sample1)
                 except (AttributeError, nvml.NVMLError, RuntimeError) as exc:
@@ -79,14 +81,15 @@ class EpochGpuTelemetry:
                     try:
                         nvml.nvmlGpmSampleGet(handle, gpm.sample2)
                         nvml.nvmlGpmMetricsGet(gpm)
-                        metric = gpm.metrics[0]
-                        if metric.nvmlReturn == 0 and 0.0 <= metric.value <= 100.0:
-                            self.values.setdefault("sm_active_pct", []).append(
-                                metric.value
-                            )
-                        elif metric.nvmlReturn != 0:
-                            raise RuntimeError(f"NVML GPM returned {metric.nvmlReturn}")
-                        gpm.sample1, gpm.sample2 = gpm.sample2, gpm.sample1
+                        for i, key in enumerate(self.gpm_fields):
+                            metric = gpm.metrics[i]
+                            if metric.nvmlReturn == 0 and 0 <= metric.value <= 100:
+                                self.values.setdefault(key, []).append(metric.value)
+                            else:
+                                self._warn_once(key, f"GPM status {metric.nvmlReturn}")
+                        # ctypes fields may alias each other. Swap the owning handles.
+                        samples.reverse()
+                        gpm.sample1, gpm.sample2 = samples
                     except (nvml.NVMLError, RuntimeError) as exc:
                         self._warn_once("SM utilization", exc)
                         self.sm_disabled = True
@@ -136,4 +139,5 @@ class EpochGpuTelemetry:
 
 def log_gpu_epoch(writer, epoch, metrics):
     for key, value in metrics.items():
-        writer.add_scalar(f"gpu/{key}", value, epoch)
+        if key in ("busy_pct", "memory_used_peak_gib", "sm_active_pct"):
+            writer.add_scalar(f"gpu/{key}", value, epoch)

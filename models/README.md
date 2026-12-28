@@ -19,13 +19,12 @@ The supervised launchers store files under `<training>/<role>/checkpoints/`. Whe
 | Experiment | Role | Selection |
 |---|---|---|
 | bpRNA auxiliary tasks | `contact_only`, `contact_pairedness`, `contact_pairtype`, `full` | VL0 exact F1 |
-| bpRNA feature variants | `1d_only`, `2d_only`, `concat_mlp` | VL0 exact F1 |
+| bpRNA feature variants | `1d_only`, `2d_only`, `concat_mlp`, `concat_mlp_no_conv`, `attn_to_seq`, `seq_to_attn` | VL0 exact F1 |
 | TR1 → bpRNA-new | `bprna_new_tr1` | VL0 exact F1 |
-| Fusion A/B | `A_` or `B_` followed by the feature role or `full` | VL0 exact F1 per role |
 | RNAStrAlign and transfer | `rnastralign` | RNAStrAlign validation exact F1 |
 | ArchiveII holdout | One role per [family code](../data/README.md#archiveii) | Fold validation Shift F1 |
 | Frozen layer CNN | `<checkpoints>/layer_XX/best.pt` | VL0 exact F1 per layer |
 
 **Independent evaluation.** Supervised `best.pt` includes encoder and head parameters. The evaluation model must match the fusion architecture and enabled heads. The per-layer CNN checkpoint contains only its predictor and selection metadata. To reuse it, supply the same frozen encoder and layer. Load checkpoints only from trusted sources.
 
-**Continuation.** Resume requires a compatible `last.pt` with optimizer and schedule state. A validation-best weight file or 30-epoch weights-only snapshot cannot restore the same training state. Check `training_state.json` before requesting `--resume` with the original run directories and configuration. Do not infer resumability from the presence of TensorBoard events or a result ZIP.
+**Continuation.** P2 and CPT start fresh runs. For launchers supporting `--resume`, check `training_state.json` and use a compatible `last.pt` with optimizer and schedule state.

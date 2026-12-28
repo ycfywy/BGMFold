@@ -54,18 +54,7 @@ echo "ArchiveII source=$zip GPUs=$CUDA_VISIBLE_DEVICES output=$scratch"
 python3 -m bgmfold.data.archiveii --zip "$zip" --output "$scratch/data"
 
 if (( ! dry_run )); then
-    gpu_pids() {
-        nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-compute-apps=pid --format=csv,noheader
-    }
-    busy=$(gpu_pids)
-    if [[ -n "${STOP_FUSION_RUN:-}" ]]; then
-        python3 scripts/stop_fusion_ab.py "$STOP_FUSION_RUN"
-        for attempt in {1..60}; do
-            busy=$(gpu_pids)
-            [[ -z "$busy" ]] && break
-            sleep 2
-        done
-    fi
+    busy=$(nvidia-smi -i "$CUDA_VISIBLE_DEVICES" --query-compute-apps=pid --format=csv,noheader)
     [[ -z "$busy" ]] || { echo "GPU still busy (PID $busy), leaving processes alone"; exit 1; }
 fi
 

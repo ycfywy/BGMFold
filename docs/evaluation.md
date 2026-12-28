@@ -14,14 +14,14 @@ Compute precision, recall and F1 separately for each RNA and average each metric
 
 | Task | Source of cutoff | Result to read |
 |---|---|---|
-| Supervised training | Best validation epoch | `<tensorboard>/final_best_model.json` |
+| RNAStrAlign training | Best validation epoch | `<tensorboard>/final_best_model.json` |
 | bpRNA independent retest | VL0 rescan by default, or saved cutoff with `--selection checkpoint` | `reports/<label>/all_results.csv` and `summary.json` |
-| Fusion A/B | VL0 exact macro F1 per role | `fusion_ab.csv` and each `logs/best_ts0.json` |
+| bpRNA P2 and CPT | VL0 exact macro F1 per role | `bprna_p2.csv` and each `logs/best_test.json` |
 | RNAStrAlign dedicated retest | Stored validation cutoff | `reports/result.json` |
 | ArchiveII family holdout | Shift macro F1 on the fold's validation data | `archiveii_summary.csv` and each `logs/archiveii_result.json` |
 | Auxiliary-task analysis | Independent VL0 scan per model | `reports/tables/` |
 
-Test scans in the ordinary bpRNA suite are diagnostic. Selecting a cutoff or epoch by maximum test F1 would change the protocol. For independent reruns record the checkpoint path, model config, data version, precision, cutoff source and applied cutoff.
+P2 and CPT scan thresholds only on VL0. Selecting a cutoff or epoch by maximum test F1 would change the protocol. For independent reruns record the checkpoint path, model config, data version, precision, cutoff source and applied cutoff.
 
 ## bpRNA
 

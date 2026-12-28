@@ -12,6 +12,7 @@ Download trained BGMFold checkpoints from USTC Pan.
 
 - [bpRNA checkpoints](https://pan.ustc.edu.cn/share/index/078f2892a4e14cb2b391)
 - [RNAStrAlign checkpoints](https://pan.ustc.edu.cn/share/index/cc1b94e1ab04400c8090)
+- [ArchiveII family holdout experiments](https://pan.ustc.edu.cn/share/index/18caf0e744c24fb8abe9)
 
 Training and attention analysis also require the pretrained [GB.RNA-1.6B encoder](https://huggingface.co/genbio-ai/GB.RNA-1.6B). You can skip the encoder download for standalone evaluation of a complete BGMFold checkpoint.
 
@@ -19,7 +20,7 @@ Training and attention analysis also require the pretrained [GB.RNA-1.6B encoder
 
 | Experiment | Question | Run |
 |---|---|---|
-| Eight bpRNA training runs | How much do the auxiliary tasks and input features contribute? How well does a TR1 model predict bpRNA-new structures? | [All eight or selected groups](#bprna-train) |
+| bpRNA training and ablations | How much do input features, fusion and auxiliary tasks contribute? How well does a TR1 model predict bpRNA-new structures? | [Eight P2 runs and CPT controls](#bprna-train) |
 | bpRNA evaluation and CPT analysis | Which pairs does the model get wrong on TS0? How do errors vary with pairedness and pair type? | [Evaluate on one GPU](#bprna-eval) |
 | ArchiveII transfer | How well does a RNAStrAlign model transfer with its original cutoff? | [Train and transfer](#transfer) |
 | ArchiveII family holdout | Can the model predict a family excluded from training and validation? | [Run nine folds](#lofo) |
@@ -33,18 +34,28 @@ The [full model](bgmfold/models/discriminative_contact_map_model.py) averages pr
 
 | Default GPU | Experiment | `--groups` value | Features and fusion | Auxiliary supervision |
 |---:|---|---|---|---|
-| 0 | M (full model) | `full` | Bidirectional gating | Pairedness and pair type |
-| 1 | C | `contact_only` | Bidirectional gating | None |
-| 2 | P | `contact_pairedness` | Bidirectional gating | Pairedness |
-| 3 | T | `contact_pairtype` | Bidirectional gating | Pair type |
-| 4 | 1D Only | `1d_only` | Nucleotide embeddings only | Both |
-| 5 | 2D Only | `2d_only` | Attention maps only | Both |
-| 6 | Concat + MLP | `concat_mlp` | Concatenation followed by an MLP | Both |
+| 0 | 1D Only | `1d_only` | Nucleotide embeddings only | Both |
+| 1 | 2D Only | `2d_only` | Attention maps only | Both |
+| 2 | Concat + MLP | `concat_mlp` | Concatenation followed by an MLP, with local convolution | Both |
+| 3 | M (full model) | `full` | Bidirectional gating | Pairedness and pair type |
+| 4 | Concat + MLP without local convolution | `concat_mlp_no_conv` | Concatenation followed by an MLP and symmetrization | Both |
+| 5 | Attention → Sequence | `attn_to_seq` | Attention modulates the sequence branch | Both |
+| 6 | Sequence → Attention | `seq_to_attn` | Sequence modulates the attention branch | Both |
 | 7 | bpRNA-new | `bprna_new_tr1` | Bidirectional gating | Both |
 
-The first seven runs train on TR0 for 100 epochs. They select a checkpoint and cutoff on VL0 by exact macro F1, then report precision, recall and F1 averaged over individual TS0 RNAs. **C/P/T/M** vary the auxiliary tasks while keeping fusion fixed. **1D Only, 2D Only, Concat + MLP and M** vary the inputs and fusion while keeping both tasks. The two comparisons share the same M run.
+The first seven runs train on TR0 for 100 epochs. They select a checkpoint and cutoff on VL0 by exact macro F1, then report precision, recall and F1 averaged over individual TS0 RNAs. Training uses batch 8, evaluation uses batch 4, and pair features use packed computation. Validation and testing run every 5 epochs. Validation, testing and independent rescoring sort raw contact logits in descending order with stable row-major upper-triangle ties. Each nucleotide has at most one partner. Probability cutoffs are converted to logits, and validation ties favor the higher cutoff.
 
-The eighth run trains on DEPfold TR1 for 60 epochs, selects on VL0 and tests on 5,401 original bpRNA-new sequences. Report this result separately because [TR1](data/bprna-tr1-depfold/README.md) includes mutants derived from bpRNA-new sequences.
+The auxiliary-supervision ablations train C, P and T separately with the same batch sizes, packed computation and 100-epoch schedule. They share M from the table above.
+
+| Experiment | `--groups` value | Features and fusion | Auxiliary supervision |
+|---|---|---|---|
+| C | `contact_only` | Bidirectional gating | None |
+| P | `contact_pairedness` | Bidirectional gating | Pairedness |
+| T | `contact_pairtype` | Bidirectional gating | Pair type |
+
+**C/P/T/M** vary the auxiliary tasks while keeping fusion fixed. **1D Only, 2D Only, Concat + MLP and M** vary the inputs and fusion while keeping both tasks. The two comparisons share the same M run. The remaining P2 controls examine local convolution and the two modulation directions.
+
+The eighth run trains on DEPfold TR1 for 40 epochs, selects on VL0 and tests on 5,401 original bpRNA-new sequences every 5 epochs. Report this result separately because [TR1](data/bprna-tr1-depfold/README.md) includes mutants derived from bpRNA-new sequences.
 
 ### Two ArchiveII protocols
 
@@ -94,21 +105,21 @@ hf download genbio-ai/GB.RNA-1.6B --local-dir "$ENCODER_PATH" --exclude "*safete
 <a id="bprna-train"></a>
 ### Train on bpRNA
 
-**Run all eight groups on eight GPUs.** Each GPU trains one independent model in the order shown above. To inspect the plan first, append `--dry-run` and change the output to `"$OUT/plan"`.
+**Run all eight P2 groups on eight GPUs.** Each GPU trains one independent model in the order shown above. To inspect the plan first, append `--dry-run` and change the output to `"$OUT/plan"`.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 bash scripts/train_bprna_cptm.sh \
   --encoder-path "$ENCODER_PATH" --output "$OUT/bprna"
 ```
 
-**Run selected groups.** The examples below are alternatives to the eight-GPU suite. The CPTM, single-group and eight-GPU examples share `$OUT/bprna`, so choose one of those three per output directory.
+**Run selected groups.** The single-group and eight-GPU examples share `$OUT/bprna`, so choose one per output directory. The three CPT controls use a separate directory and can share M from P2.
 
-Train C, P, T and M on four GPUs.
+Train C, P and T on three GPUs and compare them with M from P2.
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/train_bprna_cptm.sh \
-  --groups contact_only contact_pairedness contact_pairtype full \
-  --encoder-path "$ENCODER_PATH" --output "$OUT/bprna"
+CUDA_VISIBLE_DEVICES=0,1,2 bash scripts/train_bprna_cptm.sh \
+  --groups contact_only contact_pairedness contact_pairtype \
+  --encoder-path "$ENCODER_PATH" --output "$OUT/cpt_training"
 ```
 
 Train 1D Only, 2D Only and Concat + MLP on three GPUs.
@@ -134,7 +145,7 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/train_bprna_cptm.sh \
   --groups bprna_new_tr1 --encoder-path "$ENCODER_PATH" --output "$OUT/tr1"
 ```
 
-Each group saves its validation-selected weights to `<output>/<group>/checkpoints/best.pt` and final test results to `<output>/<group>/tensorboard/final_best_model.json`.
+Each group saves its validation-selected weights to `<output>/<group>/checkpoints/best.pt` and the corresponding test results to `<output>/<group>/logs/best_test.json`. Scheduled validation and test results are stored in `logs/evaluations.json`.
 
 <a id="bprna-eval"></a>
 ### Evaluate bpRNA and analyze CPT errors
@@ -147,11 +158,11 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/evaluate_bprna.sh \
   --selection validation_scan --output "$OUT/ts0"
 ```
 
-**Analyze C, P and T on one GPU.** Supply a single training run containing all three group directories and `training_status.json`. Read `$OUT/cpt/reports/tables/` for overall TS0 scores, pairedness errors and results by base-pair type.
+**Analyze C, P and T on one GPU.** Supply the CPT training run above containing all three group directories and `training_status.json`. Read `$OUT/cpt/reports/tables/` for overall TS0 scores, pairedness errors and results by base-pair type.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 bash scripts/analyze_cpt.sh \
-  --training-run "$OUT/bprna" --output "$OUT/cpt"
+  --training-run "$OUT/cpt_training" --output "$OUT/cpt"
 ```
 
 <a id="transfer"></a>
@@ -181,7 +192,7 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/evaluate_rnastralign.sh \
 The launcher requires `flock` and idle GPUs. It converts the bundled CT archive, then trains and evaluates nine folds. Eight folds start in parallel and the ninth takes the first free GPU. For serial execution, set `CUDA_VISIBLE_DEVICES=0`.
 
 ```bash
-env -u STOP_FUSION_RUN CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+env CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
   BGMFOLD_SCRATCH_ROOT="$OUT" RUN_NAME=lofo \
   bash scripts/train_archiveii.sh \
   --summary-root "$OUT/lofo/summary" \

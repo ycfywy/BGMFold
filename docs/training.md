@@ -6,19 +6,18 @@ The [launcher](../bgmfold/training/run.py) resolves a base configuration for eac
 
 | Experiment | Training input | Selection split | Test input | Epochs | Evaluation |
 |---|---|---|---|---:|---|
-| bpRNA, seven roles | TR0 | VL0 | TS0 | 100 | Validation and test every 5 |
-| Augmented bpRNA | DEPfold TR1 | VL0 | bpRNA-new | 60 | Validation and test every 5 |
-| Fusion A/B | TR0 | VL0 | TS0 | 100 | Validation and test every 5 |
+| bpRNA, seven P2 roles and three CPT roles | TR0 | VL0 | TS0 | 100 | Validation and test every 5 |
+| Augmented bpRNA | DEPfold TR1 | VL0 | bpRNA-new | 40 | Validation and test every 5 |
 | RNAStrAlign | Train, ≤600 nt | Validation | Test, ≤600 nt | 40 | Validation every 5, final test |
 | ArchiveII, nine folds | Supplied train split per fold | Supplied validation split | Held-out family | 10 | Validation and test every epoch |
 
-All five schedules include a final test of the validation-selected checkpoint. Repeated test results describe the trajectory. Use validation alone to choose the epoch and decoding cutoff.
+Each bpRNA job retains the scheduled test predictions for the validation-selected epoch. RNAStrAlign and ArchiveII retest their validation-selected checkpoints at the end. Select the epoch and cutoff using validation data alone.
 
 ## bpRNA
 
 [Base configuration](../configs/train_bprna_cptm.yaml) · [Command](running.md#bprna)
 
-Read the following as two controlled comparisons sharing one `full` run, followed by a separate transfer experiment. The default role order also determines assignment to the visible GPUs.
+P2 and CPT share one `full` model on TR0. CPT runs the three auxiliary supervision controls. TR1 serves as a separate transfer experiment.
 
 | Role | Prediction features | Pairedness | Pair type | Purpose |
 |---|---|---|---|---|
@@ -29,28 +28,35 @@ Read the following as two controlled comparisons sharing one `full` run, followe
 | `1d_only` | Projected nucleotide embeddings | Yes | Yes | Sequence features alone |
 | `2d_only` | Layers 30 and 31, all heads | Yes | Yes | Attention features alone |
 | `concat_mlp` | Concatenation and MLP | Yes | Yes | Both inputs without directional gates |
+| `concat_mlp_no_conv` | Concatenation and MLP | Yes | Yes | Remove local refinement |
+| `attn_to_seq` | Attention modulates sequence | Yes | Yes | One-way modulation |
+| `seq_to_attn` | Sequence gates attention | Yes | Yes | One-way modulation |
 | `bprna_new_tr1` | Bidirectional gating | Yes | Yes | TR1 training and bpRNA-new evaluation |
 
 **Auxiliary supervision.** Compare M with P and T separately to measure the incremental effect of the other objective. Use [CPT error analysis](evaluation.md#cpt) to examine specific errors. The contact head alone determines decoded pairs.
 
-**Representation and fusion.** The 1D branch averages projected endpoint embeddings. The 2D branch projects 64 attention maps with a 1×1 convolution. Each produces 512 channels. The concatenation MLP maps 1,024 → 1,024 → 512 channels. Gated fusion combines two modulated vectors and their product, mapping 1,536 → 1,024 → 512. All variants keep the residual 3×3 depthwise refinement. The gated versus concatenation comparison includes a difference in fusion capacity.
+**Representation and fusion.** The 1D branch averages projected endpoint embeddings. The 2D branch projects attention maps with a 1×1 convolution. Each produces 512 channels. The concatenation MLP maps 1,024 → 1,024 → 512 channels. Gated fusion combines two modulated vectors and their product, mapping 1,536 → 1,024 → 512. All variants except `concat_mlp_no_conv` keep the residual 3×3 depthwise refinement. The gated versus concatenation comparison includes a difference in fusion capacity.
+
+**Local refinement ablation.** Compare `concat_mlp_no_conv` with `concat_mlp` to isolate local refinement. Both retain the 1×1 attention projection.
 
 **Augmented training.** TR1 contains target-derived mutants and uses its distributed structural annotations. Report this exposure when comparing with models trained on TR0. The test uses unmodified bpRNA-new sequences. [TR1 provenance](../data/bprna-tr1-depfold/README.md)
 
-## Fusion
+## P2 fusion controls and bpRNA-new
 
-[Launcher](../scripts/train_bprna_fusion_ab.sh) · [Seven-GPU example](running.md#fusion)
+Run `bash scripts/train_bprna_p2.sh` with eight free GPUs and GB.RNA-1.6B in `~/code/model/genbio/0`. Use `--dry-run` to inspect the eight configs, `--status` for progress and `--results` for validation-selected and latest scores. P2 runs each job to completion in one launch. The output and checkpoint directories use the suffix `tr0_100_tr1_40`.
 
-Run the same four feature variants under each recipe. All use TR0 and both auxiliary objectives.
+| GPU | Role | Comparison |
+|---|---|---|
+| 0, 1 | `1d_only`, `2d_only` | Each input alone |
+| 2, 3 | `concat_mlp`, `full` | Fusion design with the same local refinement |
+| 4 | `concat_mlp_no_conv` | Compare with GPU 2 to isolate local refinement |
+| 5 | `attn_to_seq` | Attention modulates sequence through the affine transform and gate |
+| 6 | `seq_to_attn` | Sequence gates attention |
+| 7 | `bprna_new_tr1` | Full trained on augmented TR1 and evaluated on unmodified bpRNA-new |
 
-| Recipe | Frozen epochs | Encoder base LR | Roles |
-|---|---|---:|---|
-| A | 1–3 | 1e-5 | `A_1d_only`, `A_2d_only`, `A_concat_mlp`, `A_full` |
-| B | 1–10 | 5e-6 | `B_1d_only`, `B_2d_only`, `B_concat_mlp`, `B_full` |
+Both one-way variants keep the normalized input on the unmodulated branch, the interaction product, MLP and local refinement. Compare each to Full to assess the effect of adding the missing direction. GPUs 0–6 use TR0 and TS0. All eight models use VL0 for model and threshold selection. TR1 contains mutants derived from the target benchmark and is reported separately.
 
-Compute the gating difference as F1(full) − F1(concat_mlp) within a recipe. Compare the same variant across recipes to measure sensitivity to the joint change in freeze duration and encoder LR. The two recipes share the seed. They do not estimate variation across seeds.
-
-`--skip-a-full` omits that run entirely. The launcher does not fill the missing row from a previous suite. For paired analyses, join matching RNA IDs in each role's `logs/best_ts0.json`. Check the selected epochs and sample counts in `fusion_ab.csv`.
+The training batch contains eight RNAs with packed fusion. Evaluation uses batches of four. The first three epochs freeze the encoder. The seven TR0 jobs each train for 100 epochs with a 100-epoch LR schedule. The TR1 job trains for 40 epochs with a 40-epoch LR schedule. Each job saves its best and final checkpoints. Every five epochs the selected VL0 threshold is applied to the corresponding test split. Predictions from the best VL0 epoch are retained during the scheduled pass. The combined archive `bprna_p2_results.zip` contains `bprna_p2.csv` for the VL0-selected checkpoints, `evaluations.csv` for all 148 scheduled evaluations, and the individual run archives.
 
 ## RNAStrAlign
 
@@ -70,10 +76,10 @@ With one visible GPU the folds run serially. With several GPUs each free device 
 
 | Component | Configuration |
 |---|---|
-| Encoder | GB.RNA-1.6B, frozen through epoch 3 except recipe B. Joint optimization starts the next epoch. |
-| Batch | Train 4, evaluate 4. RNAStrAlign training batches containing a sequence longer than 540 nt are capped at 3. |
+| Encoder | GB.RNA-1.6B, frozen through epoch 3. Joint optimization starts the next epoch. |
+| Batch | bpRNA uses packed training batches of 8. RNAStrAlign and ArchiveII train with 4. All evaluate with 4. RNAStrAlign training batches containing a sequence longer than 540 nt are capped at 3. |
 | Objectives | Contact BCE with focal exponent 1, positive weight 200 and negative weight 1. Each active auxiliary objective has coefficient 0.1. |
-| Optimizer | AdamW, task LR 4e-5, encoder LR 1e-5 except recipe B, weight decay 0.01, gradient norm clipped at 1.0 |
+| Optimizer | AdamW, task LR 4e-5, encoder LR 1e-5, weight decay 0.01, gradient norm clipped at 1.0 |
 | Schedule | 1,000 warm-up steps followed by cosine decay, configured task LR floor 2e-5 |
 | Training augmentation | PriFold-style substitutions. Select an RNA with probability 0.10 and replace eligible pairs with probability 0.30. Validation and test use original inputs. |
 | Precision and seeds | BF16 autocast, initialization and augmentation seed 42, sampler seed 0 |
@@ -83,6 +89,6 @@ The configured loader uses fixed random training batches. The length-bucket budg
 
 ## Artifacts and interruption
 
-Use [progress checks](running.md#progress) to inspect each role. TensorBoard records training loss, active auxiliary losses, learning rate, elapsed training seconds, validation and test scores, and available GPU telemetry. The validation-selected test result is in `final_best_model.json` in the TensorBoard directory.
+Use [progress checks](running.md#progress) to inspect each role. TensorBoard records losses, learning rate, elapsed training time, validation and test metrics, and available GPU telemetry. bpRNA jobs save selected predictions in `logs/best_test.json` and scheduled scores in `logs/evaluations.json`.
 
-A validation improvement writes `best.pt`. The standard schedules write a resumable `last.pt` at the final checkpoint interval. bpRNA also takes weights-only snapshots every 30 epochs. An interrupted run may have no resumable checkpoint. Check [weight types and paths](../models/README.md) before using `--resume`.
+A validation improvement writes `best.pt`. Each bpRNA job saves `last.pt` at its final epoch. Use a fresh output directory for each launch. [Weight types and paths](../models/README.md)

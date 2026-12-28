@@ -6,7 +6,7 @@ data:
   length_power: 2.6
   min_batch_size: 1
   max_batch_size: 16
-  num_workers: 8
+  num_workers: 2
   covariation_augmentation:
     enabled: true
     replace: 0.3
@@ -22,7 +22,7 @@ data:
   - name: bprna-spot0-test
     path: data/bprna-spot0/test.parquet
   batch_mode: random_fixed
-  batch_size: 4
+  batch_size: 8
   eval_batch_mode: sequential_fixed
   eval_batch_size: 4
 eval:
@@ -32,7 +32,9 @@ eval:
   min_sequence_separation: 1
   threshold: 0.5
   report_threshold_scan: false
-  periodic_test_threshold_scan: true
+  periodic_test_threshold_scan: false
+  save_best_per_rna: true
+  save_periodic_results: true
   long_range_metrics: true
 experiment:
   device: cuda:0
@@ -102,10 +104,12 @@ train:
   save_optimizer_state: true
   test_every_n_epochs: 5
   encoder_freeze_epochs: 3
-  test_best_at_end: true
+  test_best_at_end: false
+  pack_valid_pairs: true
+  disable_cudnn_sdp: true
   checkpoint_every_n_epochs: 100
   save_last_checkpoint: true
-  weights_snapshot_every_n_epochs: 30
+  weights_snapshot_every_n_epochs: 0
 trainer:
   type: direct_contact_map
 visualization:
@@ -113,6 +117,7 @@ visualization:
   every_n_epochs: 20
   num_samples_per_dataset: 3
 logging:
+  encoder_param_range: [1400000000, 1800000000]
   require_tensorboard: true
   detailed_telemetry: true
   compact_tensorboard: true

@@ -19,13 +19,12 @@ CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 bash scripts/train_bprna_cptm.sh \
   --encoder-path "$ENCODER_PATH" --output "$plan_dir/bprna" --dry-run
 CUDA_VISIBLE_DEVICES=0 bash scripts/train_rnastralign.sh \
   --encoder-path "$ENCODER_PATH" --output "$plan_dir/rsa" --dry-run
-CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,7 BGMFOLD_SCRATCH_ROOT="$plan_dir" RUN_NAME=ab \
-  bash scripts/train_bprna_fusion_ab.sh --skip-a-full --dry-run
+CPT_GPUS=0,1,2 bash scripts/train_bprna_packed.sh cpt --dry-run
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 BGMFOLD_SCRATCH_ROOT="$plan_dir" RUN_NAME=lofo \
   bash scripts/train_archiveii.sh --dry-run
 ```
 
-Check each `configs/training.yaml`. The expected plan sizes are 8, 1, 7 and 9. All supervised plans should enable `greedy_logit_ranking` and `threshold_tie_prefer_higher`. ArchiveII should have 10 epochs and an evaluation interval of one. RNAStrAlign should retain 40 epochs. The dry run cannot verify CUDA memory, weight availability or a model's accuracy.
+Check each `configs/training.yaml`. The expected plan sizes are 8, 1, 3 and 9. Both bpRNA plans use packed batch 8 and evaluation batch 4. TR0 runs 100 epochs and TR1 runs 40. All supervised plans should enable `greedy_logit_ranking` and `threshold_tie_prefer_higher`. ArchiveII should have 10 epochs and an evaluation interval of one. RNAStrAlign should retain 40 epochs. The dry run cannot verify CUDA memory, weight availability or a model's accuracy.
 
 ## Before reporting results
 

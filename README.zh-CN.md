@@ -12,6 +12,7 @@ BGMFold 训练好的模型权重可从科大云盘下载。
 
 - [bpRNA 训练权重](https://pan.ustc.edu.cn/share/index/078f2892a4e14cb2b391)
 - [RNAStrAlign 训练权重](https://pan.ustc.edu.cn/share/index/cc1b94e1ab04400c8090)
+- [ArchiveII 家族留出实验](https://pan.ustc.edu.cn/share/index/18caf0e744c24fb8abe9)
 
 从头训练下游模型或分析注意力时，另需下载预训练编码器 [GB.RNA-1.6B](https://huggingface.co/genbio-ai/GB.RNA-1.6B)。使用完整的 BGMFold 权重做独立评测时，可以跳过编码器下载。
 
@@ -19,7 +20,7 @@ BGMFold 训练好的模型权重可从科大云盘下载。
 
 | 实验 | 要回答的问题 | 运行入口 |
 |---|---|---|
-| bpRNA 八组训练 | 配对状态、配对类型和两路输入各有多少贡献？TR1 训练后在 bpRNA-new 上表现如何？ | [八卡或分组训练](#bprna-train) |
+| bpRNA 训练与消融 | 两路输入、融合方式和辅助监督各有多少贡献？TR1 训练后在 bpRNA-new 上表现如何？ | [P2 八卡与 CPT 分组训练](#bprna-train) |
 | bpRNA 独立评测与 CPT 分析 | TS0 上哪些碱基对预测错了？错误与配对状态或碱基对类型有何关系？ | [单卡评测](#bprna-eval) |
 | ArchiveII 跨数据集迁移 | RNAStrAlign 上选出的模型和阈值能否直接用于 ArchiveII？ | [训练与迁移](#transfer) |
 | ArchiveII 家族留一 | 训练和验证都未见过某个家族时，模型能否预测该家族的结构？ | [九折训练与评测](#lofo) |
@@ -33,18 +34,28 @@ BGMFold 训练好的模型权重可从科大云盘下载。
 
 | 默认 GPU | 实验 | `--groups` 参数 | 输入与融合方式 | 辅助监督 |
 |---:|---|---|---|---|
-| 0 | M（完整模型） | `full` | 双向门控 | 配对状态和配对类型 |
-| 1 | C | `contact_only` | 双向门控 | 无 |
-| 2 | P | `contact_pairedness` | 双向门控 | 配对状态 |
-| 3 | T | `contact_pairtype` | 双向门控 | 配对类型 |
-| 4 | 1D Only | `1d_only` | 仅核苷酸表征 | 两项 |
-| 5 | 2D Only | `2d_only` | 仅注意力图 | 两项 |
-| 6 | Concat + MLP | `concat_mlp` | 两路特征拼接后输入 MLP | 两项 |
+| 0 | 1D Only | `1d_only` | 仅核苷酸表征 | 两项 |
+| 1 | 2D Only | `2d_only` | 仅注意力图 | 两项 |
+| 2 | Concat + MLP | `concat_mlp` | 两路特征拼接后输入 MLP，保留局部卷积 | 两项 |
+| 3 | M（完整模型） | `full` | 双向门控 | 配对状态和配对类型 |
+| 4 | Concat + MLP，无局部卷积 | `concat_mlp_no_conv` | 拼接后输入 MLP，仅对称化 | 两项 |
+| 5 | Attention → Sequence | `attn_to_seq` | 仅注意力调制序列分支 | 两项 |
+| 6 | Sequence → Attention | `seq_to_attn` | 仅序列调制注意力分支 | 两项 |
 | 7 | bpRNA-new | `bprna_new_tr1` | 双向门控 | 两项 |
 
-前七组在 TR0 上训练 100 轮，在 VL0 上按 Exact 宏 F1 选择权重和阈值，在 TS0 上报告逐条 RNA 等权平均的精确率、召回率和 F1。**C/P/T/M** 固定融合方式，比较两项辅助监督。**1D Only、2D Only、Concat + MLP 和 M** 固定辅助监督，比较输入和融合方式。两组比较共用同一次 M 训练。
+前七组在 TR0 上训练 100 轮，在 VL0 上按 Exact 宏 F1 选择权重和阈值，在 TS0 上报告逐条 RNA 等权平均的精确率、召回率和 F1。训练 batch 为 8，评测 batch 为 4，启用 Packed 配对特征计算，每 5 轮验证和测试。验证、测试和独立复测均按原始 contact logit 降序稳定排序，同分保持上三角行优先顺序，每个核苷酸最多保留一个配对。概率阈值转为 logit 后比较，验证指标同分时选较高阈值。
 
-第八组在 DEPfold TR1 上训练 60 轮，用 VL0 选模，在 5,401 条原始 bpRNA-new 序列上测试。由于 [TR1](data/bprna-tr1-depfold/README.md) 含有从 bpRNA-new 序列衍生的突变体，单独报告这组结果。
+辅助监督消融另训 C、P、T，使用相同的 batch、Packed 和 100 轮配置，并与上表的 M 比较。
+
+| 实验 | `--groups` 参数 | 输入与融合方式 | 辅助监督 |
+|---|---|---|---|
+| C | `contact_only` | 双向门控 | 无 |
+| P | `contact_pairedness` | 双向门控 | 配对状态 |
+| T | `contact_pairtype` | 双向门控 | 配对类型 |
+
+**C/P/T/M** 固定融合方式，比较辅助监督。**1D Only、2D Only、Concat + MLP 和 M** 固定两项辅助监督，比较输入和融合方式。两组比较共用同一次 M 训练。其余 P2 对照分别检验局部卷积和两个调制方向。
+
+第八组在 DEPfold TR1 上训练 40 轮，用 VL0 选模，每 5 轮在 5,401 条原始 bpRNA-new 序列上测试。由于 [TR1](data/bprna-tr1-depfold/README.md) 含有从 bpRNA-new 序列衍生的突变体，单独报告这组结果。
 
 ### 两种 ArchiveII 评测
 
@@ -94,21 +105,21 @@ hf download genbio-ai/GB.RNA-1.6B --local-dir "$ENCODER_PATH" --exclude "*safete
 <a id="bprna-train"></a>
 ### bpRNA 训练
 
-**八卡启动全部八组**。每张卡独立训练一个模型，分配顺序见上表。只想检查配置时，在命令末尾加 `--dry-run` 并把输出改为 `"$OUT/plan"`。
+**八卡启动 P2 全部八组**。每张卡独立训练一个模型，分配顺序见上表。只想检查配置时，在命令末尾加 `--dry-run` 并把输出改为 `"$OUT/plan"`。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 bash scripts/train_bprna_cptm.sh \
   --encoder-path "$ENCODER_PATH" --output "$OUT/bprna"
 ```
 
-**按需训练**。以下是八卡命令的替代方案。CPTM、单组训练和八卡示例共用 `$OUT/bprna`，同一次运行只选其中一个。
+**按需训练**。单组训练和八卡示例共用 `$OUT/bprna`，使用该目录时选择其中一种。CPT 三组使用单独的输出目录，可复用 P2 的 M。
 
-四卡训练 C、P、T、M。
+三卡训练 C、P、T，与 P2 的 M 组成辅助监督消融。
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1,2,3 bash scripts/train_bprna_cptm.sh \
-  --groups contact_only contact_pairedness contact_pairtype full \
-  --encoder-path "$ENCODER_PATH" --output "$OUT/bprna"
+CUDA_VISIBLE_DEVICES=0,1,2 bash scripts/train_bprna_cptm.sh \
+  --groups contact_only contact_pairedness contact_pairtype \
+  --encoder-path "$ENCODER_PATH" --output "$OUT/cpt_training"
 ```
 
 三卡训练 1D Only、2D Only 和 Concat + MLP。
@@ -134,7 +145,7 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/train_bprna_cptm.sh \
   --groups bprna_new_tr1 --encoder-path "$ENCODER_PATH" --output "$OUT/tr1"
 ```
 
-每组的验证最优权重保存在 `<输出目录>/<组名>/checkpoints/best.pt`，最终测试结果在同组的 `tensorboard/final_best_model.json`。
+每组的验证最优权重保存在 `<输出目录>/<组名>/checkpoints/best.pt`，对应测试结果在同组的 `logs/best_test.json`。逐次验证和测试结果保存在 `logs/evaluations.json`。
 
 <a id="bprna-eval"></a>
 ### bpRNA 独立评测与 CPT 错误分析
@@ -147,11 +158,11 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/evaluate_bprna.sh \
   --selection validation_scan --output "$OUT/ts0"
 ```
 
-**单卡分析 C、P、T**。需要同一次训练生成的三个组目录和 `training_status.json`。在 `$OUT/cpt/reports/tables/` 查看 TS0 总分、配对状态错误和按碱基对类型统计的结果。
+**单卡分析 C、P、T**。使用上面 CPT 三组训练生成的三个组目录和 `training_status.json`。在 `$OUT/cpt/reports/tables/` 查看 TS0 总分、配对状态错误和按碱基对类型统计的结果。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 bash scripts/analyze_cpt.sh \
-  --training-run "$OUT/bprna" --output "$OUT/cpt"
+  --training-run "$OUT/cpt_training" --output "$OUT/cpt"
 ```
 
 <a id="transfer"></a>
@@ -181,7 +192,7 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/evaluate_rnastralign.sh \
 下面的脚本需要 `flock` 和空闲 GPU。它会自动转换仓库内的 CT 压缩包并完成九折训练与评测。八卡先运行八折，第九折在首张释放的卡上启动。单卡串行时改为 `CUDA_VISIBLE_DEVICES=0`。
 
 ```bash
-env -u STOP_FUSION_RUN CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
+env CUDA_VISIBLE_DEVICES=0,1,2,3,4,5,6,7 \
   BGMFOLD_SCRATCH_ROOT="$OUT" RUN_NAME=lofo \
   bash scripts/train_archiveii.sh \
   --summary-root "$OUT/lofo/summary" \

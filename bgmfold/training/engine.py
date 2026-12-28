@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import shutil
 import sys
 import time
@@ -18,6 +19,7 @@ import yaml
 from torch.nn.parallel import DistributedDataParallel as DDP
 
 from bgmfold.batch_accumulation import backward_original_batch
+from bgmfold.training.packed_pairs import multitask_forward
 from bgmfold.continuation import ContinuationProgress, require_complete_initialization
 from bgmfold.data.datasets import (
     build_length_bucketed_eval_dataloaders,
@@ -36,7 +38,7 @@ from bgmfold.metrics import (
     metrics_per_sequence_from_confusion_counts,
     probability_threshold_logit,
 )
-from bgmfold.models.discriminative_contact_map_model import (
+from bgmfold.models.fusion_ablation import (
     build_discriminative_contact_map_model,
 )
 from bgmfold.threshold_grid import default_threshold_candidates
@@ -1008,6 +1010,18 @@ def main():
         torch.backends.cuda.matmul.allow_tf32 = allow_tf32
         torch.backends.cudnn.allow_tf32 = allow_tf32
     logger.info(f"Using device: {device}, rank={rank}/{world_size}")
+    profile_batch = cfg.get("logging", {}).get("profile_batch", False)
+    if profile_batch and device.type != "cuda":
+        raise RuntimeError("Batch profiling requires CUDA; refusing CPU fallback")
+    if cfg["train"].get("disable_cudnn_sdp", False):
+        # Set in each child, before the first forward. Keep convolution backends unchanged.
+        torch.backends.cuda.enable_cudnn_sdp(False)
+        if torch.backends.cuda.cudnn_sdp_enabled():
+            raise RuntimeError("Failed to disable cuDNN SDPA")
+        logger.info("Profile SDPA: cuDNN off, flash=%s, efficient=%s, math=%s",
+                    torch.backends.cuda.flash_sdp_enabled(),
+                    torch.backends.cuda.mem_efficient_sdp_enabled(),
+                    torch.backends.cuda.math_sdp_enabled())
 
     data_cfg = cfg["data"]
     sampler_seed = int(data_cfg.get("sampler_seed", exp_cfg["seed"]))
@@ -1100,6 +1114,14 @@ def main():
         )
 
     model, model_type = build_direct_model(cfg["model"])
+    if profile_batch or "encoder_param_range" in cfg["logging"]:
+        encoder = model.rnafm
+        params = sum(p.numel() for p in encoder.model.parameters())
+        logger.info("Profile encoder: params=%d layers=%d heads=%d selected=%s",
+                    params, encoder.num_layers, encoder.num_heads, encoder.attention_layer_indices)
+        lo, hi = cfg["logging"]["encoder_param_range"]
+        if not lo <= params <= hi:
+            raise ValueError(f"Encoder has {params:,} parameters, outside [{lo:,}, {hi:,}]")
     resume_path = cfg["train"].get("resume_from")
     initialization_cfg = cfg.get("initialization", {}) or {}
     initialization_path = initialization_cfg.get("checkpoint")
@@ -1306,8 +1328,12 @@ def main():
             from bgmfold.gpu_telemetry import EpochGpuTelemetry, log_gpu_epoch
 
             gpu_telemetry = EpochGpuTelemetry(
-                getattr(torch.cuda.get_device_properties(device), "uuid", None), logger
+                cfg["logging"].get("profile_uuid")
+                or getattr(torch.cuda.get_device_properties(device), "uuid", None), logger
             )
+            if cfg["logging"].get("smi_uuid"):
+                from bgmfold.training.profile_bprna import SmiTelemetry
+                gpu_telemetry = SmiTelemetry(cfg["logging"]["smi_uuid"], logger)
     if writer and detailed_telemetry and not compact_tensorboard:
         writer.add_text(
             "run/config",
@@ -1379,6 +1405,16 @@ def main():
         logger.info("Multi-task learning enabled: contact + configured auxiliary heads")
     min_sequence_separation = 1
     microbatch_splits = max(1, int(cfg["train"].get("microbatch_splits", 1)))
+    dynamic_split = cfg["train"].get("dynamic_pair_split", False)
+    packed = cfg["train"].get("pack_valid_pairs", False)
+    if (packed or dynamic_split) and is_distributed:
+        raise ValueError("Padding optimizations require one GPU per model")
+    if dynamic_split and not multitask_enabled:
+        raise ValueError("Dynamic splitting requires multitask training")
+    if dynamic_split:
+        if microbatch_splits not in (1, 2):
+            raise ValueError("Dynamic pair splitting uses at most two microbatches")
+        microbatch_splits = 2
     if is_distributed and microbatch_splits != 1:
         raise ValueError(
             "DDP training uses per-rank batches and requires microbatch_splits=1"
@@ -1444,6 +1480,14 @@ def main():
     current_eval_threshold = float(eval_cfg["threshold"])
     global_step = 0
     start_epoch = 0
+    # Include the final scheduled validation and test in the saved checkpoint.
+    staged = cfg["train"].get("staged_training", False)
+    periodic_results = bool(eval_cfg.get("save_periodic_results", False))
+    post_eval_checkpoint = staged or periodic_results
+    if periodic_results and cfg["train"]["test_every_n_epochs"] != cfg["train"]["eval_every_n_epochs"]:
+        raise ValueError("Periodic reporting requires matching validation and test intervals")
+    evaluations = []
+    best_report = None
     if resume_path:
         resume_optimizer = None if args.stage_reset_optimizer else optimizer
         resume_scheduler = None if args.stage_reset_optimizer else scheduler
@@ -1457,6 +1501,24 @@ def main():
         start_epoch = state["epoch"] + 1
         global_step = state["global_step"]
         best_metric = state.get("best_metric", -float("inf"))
+        if staged:
+            if (start_epoch != cfg["train"]["resume_epoch"] or args.stage_reset_optimizer
+                    or not state.get("optimizer") or not state.get("scheduler")
+                    or state.get("scheduler_steps") != scheduler_steps
+                    or state.get("run_name") != exp_cfg["name"]
+                    or state.get("optim_config") != cfg["optim"]
+                    or state["scheduler"]["last_epoch"] != global_step):
+                raise ValueError("Checkpoint does not match this training stage or LR schedule")
+            if periodic_results:
+                evaluations = state["evaluations"]
+                best_report = state["best_report"]
+                save_json_atomic(os.path.join(log_dir, "best_test.json"), best_report)
+            current_eval_threshold = state["selected_threshold"]
+            random.setstate(state["python_rng"])
+            np.random.set_state(state["numpy_rng"])
+            torch.set_rng_state(state["torch_rng"].cpu())
+            if device.type == "cuda":
+                torch.cuda.set_rng_state(state["cuda_rng"].cpu(), device)
         checkpoint_freeze_epochs = state.get("encoder_freeze_epochs")
         if (
             checkpoint_freeze_epochs is not None
@@ -1485,10 +1547,12 @@ def main():
                         resume_state.get("bad_eval_count", bad_eval_count)
                     )
         logger.info(
-            f"Resumed from {resume_path} at epoch {start_epoch}, "
+            f"Resumed from {resume_path} at epoch {start_epoch + int(staged)}, "
             f"global_step={global_step}; "
             f"optimizer/scheduler {'reset for changed trainable parameters' if args.stage_reset_optimizer else 'state restored'}."
         )
+
+        del state
 
     def save_training_state(checkpoint_epoch: int) -> None:
         state_path = os.path.join(ckpt_dir, "training_state.json")
@@ -1512,6 +1576,17 @@ def main():
             save_training_state(checkpoint_epoch)
             return
         last_path = os.path.join(ckpt_dir, "last.pt")
+        stage_state = {}
+        if post_eval_checkpoint:
+            stage_state = dict(
+                run_name=exp_cfg["name"], scheduler_steps=scheduler_steps,
+                optim_config=cfg["optim"], selected_threshold=current_eval_threshold,
+                python_rng=random.getstate(), numpy_rng=np.random.get_state(),
+                torch_rng=torch.get_rng_state(),
+                cuda_rng=torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+            )
+        if periodic_results:
+            stage_state.update(evaluations=evaluations, best_report=best_report)
         save_checkpoint(
             last_path,
             model,
@@ -1521,6 +1596,7 @@ def main():
             global_step,
             best_metric,
             extra={
+                **stage_state,
                 "stage_name": args.stage_name,
                 "stage_best_metric": stage_best_metric,
                 "bad_eval_count": bad_eval_count,
@@ -1681,7 +1757,7 @@ def main():
                     else "joint encoder-unfrozen"
                 )
                 logger.info(
-                    f"Training phase transition: epoch={epoch} phase={phase} "
+                    f"Training phase transition: epoch={epoch + int(post_eval_checkpoint)} phase={phase} "
                     f"freeze_epochs={encoder_freeze_epochs}"
                 )
         model.train()
@@ -1698,18 +1774,37 @@ def main():
         local_tokens_seen = 0
         if device.type == "cuda":
             torch.cuda.synchronize(device)
+            if profile_batch:
+                torch.cuda.reset_peak_memory_stats(device)
         epoch_train_start = time.perf_counter()
         accumulated_global_samples = 0
         accumulation_window_counts = {}
         optimizer.zero_grad(set_to_none=True)
         data_wait_seconds = 0.0
         next_batch_start = time.perf_counter()
-        for step, batch in enumerate(train_loader):
+        window = None
+        batches = train_loader
+        if profile_batch and cfg["logging"].get("utilization"):
+            from bgmfold.training.utilization import Window
+
+            window = Window(run_dir, cfg["logging"]["utilization"], epoch + 1, gpu_telemetry)
+            # Instrument full epochs without truncating the loader or dropping the tail.
+            batches, limit = window.training_batches(train_loader)
+            logger.info("[Utilization] %s: %d batches, full_epochs=%s",
+                        ("warmup", "measurement")[epoch], limit, window.full_epochs)
+        for step, batch in enumerate(batches):
+            if window and step == 0:
+                window.start()
+                if not window.full_epochs:
+                    epoch_train_start = next_batch_start = time.perf_counter()
             if step == 0 and gpu_telemetry is not None:
                 gpu_telemetry.start()
             step_wall_start = time.perf_counter()
             data_wait_seconds += step_wall_start - next_batch_start
             sequences = batch["sequences"]
+            if window:
+                window.batches.append(list(map(len, sequences)))
+                window.ids.append(list(map(str, batch["ids"])))
             local_samples_seen += len(sequences)
             local_tokens_seen += sum(map(len, sequences))
             target = batch["contact_map"].to(device, non_blocking=True)
@@ -1751,13 +1846,17 @@ def main():
                     min_sequence_separation,
                     device,
                     splits=microbatch_splits,
+                    dynamic=dynamic_split,
+                    packed=packed,
+                    amp_dtype=amp_dtype,
+                    amp_enabled=amp_enabled,
                 )
             else:
                 with torch.autocast(
                     device_type="cuda", dtype=amp_dtype, enabled=amp_enabled
                 ):
-                    if multitask_enabled:
-                        model_output, mask = model(sequences, return_auxiliary=True)
+                    if multitask_enabled or packed:
+                        model_output, mask = multitask_forward(model, sequences, packed=packed)
                         losses = compute_multitask_losses(
                             model_output,
                             batch,
@@ -1830,8 +1929,12 @@ def main():
                     for name, meter in loss_meters.items()
                     if meter.count
                 )
+                progress = (
+                    f"{'epoch' if window.full_epochs else 'window'}={epoch + 1} step={step + 1}/{limit}"
+                    if window else f"epoch={epoch + int(post_eval_checkpoint)} step={step + int(post_eval_checkpoint)}/{len(train_loader)}"
+                )
                 logger.info(
-                    f"[Train] epoch={epoch} step={step}/{len(train_loader)} global_step={global_step} "
+                    f"[Train] {progress} global_step={global_step} "
                     f"loss={loss_meter.avg:.4f} {loss_details} lr={lr:.2e} "
                     f"B={batch_size} L={length} "
                     f"accum_global_samples={completed_window_samples or len(sequences) * world_size} "
@@ -1906,8 +2009,27 @@ def main():
         if device.type == "cuda":
             torch.cuda.synchronize(device)
         epoch_train_seconds = time.perf_counter() - epoch_train_start
+        gpu_metrics = {}
         if gpu_telemetry is not None:
-            log_gpu_epoch(writer, epoch + 1, gpu_telemetry.finish())
+            gpu_metrics = gpu_telemetry.finish()
+        if window:
+            utilization = window.finish(raw_model, epoch_train_seconds, gpu_metrics, dynamic_split, packed)
+        if gpu_telemetry is not None:
+            log_gpu_epoch(writer, epoch + 1, gpu_metrics)
+        if profile_batch:
+            profile = dict(
+                **gpu_metrics, samples=local_samples_seen, steps=step + 1,
+                seconds_per_step=epoch_train_seconds / (step + 1),
+                samples_per_second=local_samples_seen / epoch_train_seconds,
+                nt_per_second=local_tokens_seen / epoch_train_seconds,
+                allocated_peak_gib=torch.cuda.max_memory_allocated(device) / 2**30,
+                reserved_peak_gib=torch.cuda.max_memory_reserved(device) / 2**30,
+                total_gib=torch.cuda.get_device_properties(device).total_memory / 2**30,
+            )
+            if window:
+                profile.update(utilization)
+                profile["data_wait_seconds"] = data_wait_seconds
+            logger.info("[Batch profile] epoch=%d %s", epoch + 1, json.dumps(profile))
         if is_distributed:
             epoch_time = torch.tensor(
                 epoch_train_seconds, dtype=torch.float64, device=device
@@ -1928,7 +2050,7 @@ def main():
             samples_per_second = global_samples_seen / max(epoch_train_seconds, 1e-9)
             tokens_per_second = global_tokens_seen / max(epoch_train_seconds, 1e-9)
             logger.info(
-                f"[Train] epoch={epoch} finished. avg_loss={loss_meter.avg:.4f} "
+                f"[Train] epoch={epoch + 1 if window or post_eval_checkpoint else epoch} finished. avg_loss={loss_meter.avg:.4f} "
                 f"train_time={epoch_train_seconds:.1f}s samples/s={samples_per_second:.1f} "
                 f"nt/s={tokens_per_second:.1f}"
             )
@@ -2001,7 +2123,7 @@ def main():
         # visualization are non-essential reporting work and must not be able to
         # discard a full checkpoint interval if they fail.
         checkpoint_seconds = 0.0
-        if is_main and checkpoint_due:
+        if is_main and checkpoint_due and not post_eval_checkpoint:
             checkpoint_start = time.perf_counter()
             save_last_training_checkpoint(epoch)
             checkpoint_seconds = time.perf_counter() - checkpoint_start
@@ -2185,7 +2307,8 @@ def main():
                     continuation_decision = continuation.evaluate(
                         epoch + 1, global_step, current_eval_threshold, val_results
                     )
-                if mean_f1 > best_metric:
+                improved_on_validation = mean_f1 > best_metric
+                if improved_on_validation:
                     best_metric = mean_f1
                     checkpoint_metadata = {
                         "selected_threshold": current_eval_threshold,
@@ -2207,11 +2330,10 @@ def main():
                         extra=checkpoint_metadata,
                         save_optimizer_state=False,
                     )
-                    publish_checkpoint(
-                        os.path.join(ckpt_dir, "best.pt"),
-                        checkpoint_publish_dir,
-                        logger,
-                    )
+                    if not post_eval_checkpoint:
+                        publish_checkpoint(
+                            os.path.join(ckpt_dir, "best.pt"), checkpoint_publish_dir, logger
+                        )
                     logger.info(
                         f"New best model (mean val macro-F1={best_metric:.4f}) saved."
                     )
@@ -2282,6 +2404,8 @@ def main():
         test_every = int(cfg["train"].get("test_every_n_epochs", 0))
         if test_every > 0 and (epoch + 1) % test_every == 0:
             periodic_rows = [] if archiveii_eval else None
+            # Decide before looking at test labels. No additional pass at the end.
+            selected_rows = [] if periodic_results and improved_on_validation else None
             if is_main and eval_cfg.get("report_threshold_scan"):
                 logger.info(
                     "[Fixed threshold] epoch=%d split=test threshold=%.4f",
@@ -2311,7 +2435,23 @@ def main():
                 world_size=world_size,
                 greedy_logit_ranking=bool(eval_cfg.get("greedy_logit_ranking", False)),
                 archiveii_rows=periodic_rows,
+                prediction_rows=selected_rows,
             )
+            if periodic_results:
+                dataset, scores = next(iter(test_results.items()))
+                evaluations.append(dict(
+                    epoch=epoch + 1, dataset=dataset, vl0_f1=mean_f1,
+                    threshold=current_eval_threshold,
+                    **{key: scores[key] for key in ("precision", "recall", "f1")},
+                ))
+                save_json_atomic(os.path.join(log_dir, "evaluations.json"), evaluations)
+                if selected_rows is not None:
+                    best_report = dict(
+                        best_epoch=epoch + 1, vl0_f1=mean_f1, dataset=dataset,
+                        validation_selected_threshold=current_eval_threshold,
+                        metrics=scores, per_rna=selected_rows,
+                    )
+                    save_json_atomic(os.path.join(log_dir, "best_test.json"), best_report)
             if periodic_rows is not None:
                 metrics = next(iter(test_results.values()))
                 save_json_atomic(
@@ -2426,12 +2566,12 @@ def main():
         if reached_stop_after:
             should_stop = True
             if is_main:
-                logger.info(
-                    f"Stop-after-epoch reached at epoch={epoch + 1}; "
-                    "evaluation and checkpointing are complete."
-                )
+                logger.info("Stop-after-epoch reached at epoch=%d.", epoch + 1)
         if is_main:
-            if checkpoint_due:
+            if checkpoint_due and post_eval_checkpoint:
+                save_last_training_checkpoint(epoch)
+                publish_checkpoint(os.path.join(ckpt_dir, "best.pt"), checkpoint_publish_dir, logger)
+            elif checkpoint_due:
                 # The large checkpoint already exists. Refresh only the small
                 # post-evaluation state (best metric / early-stopping counters).
                 save_training_state(epoch)
@@ -2459,6 +2599,7 @@ def main():
                     },
                     best_val_f1=best_metric if best_metric != -float("inf") else None,
                     selected_threshold=current_eval_threshold,
+                    **(profile if profile_batch else {}),
                 ),
             )
             writer.flush()
@@ -2614,11 +2755,12 @@ def main():
             if is_main:
                 if prediction_rows is not None:
                     save_json_atomic(
-                        os.path.join(log_dir, "best_ts0.json"),
+                        os.path.join(log_dir, "best_test.json" if staged else "best_ts0.json"),
                         dict(best_epoch=int(best_state["epoch"]) + 1,
                              vl0_f1=best_state["best_metric"],
                              validation_selected_threshold=selected_threshold,
-                             metrics=test_results["bprna-spot0-test"],
+                             **(dict(dataset=next(iter(test_results))) if staged else {}),
+                             metrics=next(iter(test_results.values())) if staged else test_results["bprna-spot0-test"],
                              per_rna=prediction_rows),
                     )
                 if archiveii_rows is not None:
